@@ -1,0 +1,52 @@
+# Payroll ETL (Python + FastAPI + SQL Server)
+
+Upload an ADP-style CSV to an API. The service stores the file as received, runs the audit
+rules in pandas, writes surviving rows to `ADP_Clean`, logs removed/quarantined rows to
+`ADP_Audit_Exceptions`, logs every correction (before and after) to `ADP_Corrections_Log`,
+and records the run in `Import_Batch_Log`. The database only stores data; all logic is in `app/rules.py`.
+
+Ported from the a-Shell/SQLite version (`v1-ashell/`): same rules, same order, same thresholds.
+
+## Rules (run in this order)
+| Rule | Action | What it does |
+|---|---|---|
+| DUPLICATE_ROW | removed | Same employee + period end already loaded; later copy dropped |
+| MISSING_EMPLOYEE_ID | quarantined | Blank employee ID |
+| INVALID_VALUE | quarantined | Date or amount missing/unreadable (added in the pandas port) |
+| UNKNOWN_DEPARTMENT | quarantined | Department not in `Dept_Master` |
+| PAY_DATE_INVALID | quarantined | Pay date on or before period end |
+| HOURS_OUT_OF_RANGE | quarantined | Regular hours outside 0-80 or overtime outside 0-40 |
+| NEG_NET_PAY | quarantined | Net pay below zero |
+| GROSS_MISMATCH | corrected | Gross = regular pay + overtime pay |
+| SS_TAX_MISMATCH | corrected | Social Security = 6.2% of gross |
+| MEDICARE_TAX_MISMATCH | corrected | Medicare = 1.45% of gross |
+| NET_MISMATCH | corrected | Net = gross minus all deductions |
+
+Every batch must reconcile: rows received = clean + removed + quarantined, or the load rolls back.
+
+## Setup (Mac, Docker SQL Server already running)
+```bash
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env        # then edit the password
+```
+Create an empty database in SSMS: `CREATE DATABASE Payroll_API;`
+
+```bash
+python -m app.init_db                       # creates tables, seeds Dept_Master
+uvicorn app.main:app --reload               # API docs at http://127.0.0.1:8000/docs
+python scripts/upload_csv.py sample_data/sample_export.csv
+pytest                                      # runs on SQLite, no SQL Server needed
+```
+
+## Endpoints
+| Method | Path | Purpose |
+|---|---|---|
+| POST | /batches | Upload a CSV; load, audit, log |
+| GET | /batches, /batches/{id} | Batch history and status |
+| GET | /batches/{id}/exceptions | Removed/quarantined rows (`?action=quarantined`) |
+| GET | /batches/{id}/corrections | Before/after for corrected fields |
+| GET | /batches/{id}/clean | Rows that passed |
+| GET, POST | /departments | View or add `Dept_Master` entries |
+
+Edit the starting department list in `app/schema.py` (`DEFAULT_DEPARTMENTS`).
