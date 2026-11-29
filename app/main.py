@@ -7,12 +7,20 @@ from pandas.errors import EmptyDataError, ParserError
 from pydantic import BaseModel
 from sqlalchemy import func, insert, select
 
+from . import config
+from .bulk import get_bulk_loader
 from .db import (adp_clean, audit_exceptions, batch_log, corrections_log, dept_master,
                  get_engine)
+from .jsonload import insert_json
 from .loader import process_batch
 from .schema import SOURCE_COLS
 
 app = FastAPI(title="Payroll ETL API", version="0.2.0")
+
+
+def get_inserter():
+    """FastAPI dependency: the OPENJSON inserter when LOAD_METHOD=json, else None (plain inserts)."""
+    return insert_json if config.LOAD_METHOD == "json" else None
 
 
 def _rows(engine, stmt):
@@ -27,7 +35,8 @@ def health():
 
 # ---------- batches ----------
 @app.post("/batches", status_code=201)
-def create_batch(file: UploadFile = File(...), engine=Depends(get_engine)):
+def create_batch(file: UploadFile = File(...), engine=Depends(get_engine),
+                 bulk_loader=Depends(get_bulk_loader), inserter=Depends(get_inserter)):
     """Upload an ADP-style CSV: it is loaded, run through the rules, and logged as one batch."""
     content = file.file.read()
     if not content:
@@ -44,7 +53,8 @@ def create_batch(file: UploadFile = File(...), engine=Depends(get_engine)):
     if df.empty:
         raise HTTPException(400, "The file has a header but no data rows")
 
-    return process_batch(engine, file.filename, df[SOURCE_COLS].reset_index(drop=True))
+    return process_batch(engine, file.filename, df[SOURCE_COLS].reset_index(drop=True),
+                         bulk_loader, inserter)
 
 
 @app.get("/batches")

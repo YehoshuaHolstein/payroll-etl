@@ -50,3 +50,19 @@ pytest                                      # runs on SQLite, no SQL Server need
 | GET, POST | /departments | View or add `Dept_Master` entries |
 
 Edit the starting department list in `app/schema.py` (`DEFAULT_DEPARTMENTS`).
+
+## Fast loading (optional)
+`LOAD_METHOD` in `.env` chooses how rows reach SQL Server. Rules and results are identical; the API response shows `load_method`.
+
+| Method | How | Failed batch |
+|---|---|---|
+| `sqlalchemy` (default) | Standard inserts | Rolled back completely |
+| `json` | One set-based `INSERT ... SELECT` per table using `OPENJSON`; works with pymssql | Rolled back completely |
+| `bulk` | `mssql-python` bulk copy (TDS bulk insert, like `bcp` and SSIS fast load); needs `BULK_CONNECTION_STRING` | Rows deleted and batch marked `FAILED` (bulk copy commits on its own connection) |
+
+Compare them on your machine (start at 100,000 rows):
+```bash
+python -m scripts.benchmark 100000 --methods sqlalchemy,json
+```
+`bulk` also needs Microsoft's driver to find OpenSSL 3. On a Mac with Homebrew's OpenSSL 4 that can fail; `python -m scripts.check_bulk` tests it.
+Only trust batches whose status is `COMPLETED` or `COMPLETED_WITH_EXCEPTIONS`.
