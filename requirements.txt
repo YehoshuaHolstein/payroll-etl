@@ -4,6 +4,7 @@ python-multipart>=0.0.9
 pandas>=2.0
 SQLAlchemy>=2.0
 pymssql>=2.2
+mssql-python>=1.19
 python-dotenv>=1.0
 httpx>=0.27
 pytest>=8.0

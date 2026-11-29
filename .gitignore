@@ -7,3 +7,5 @@ __pycache__/
 # real payroll data never goes in Git; only the sample file is allowed
 *.csv
 !sample_data/sample_export.csv
+.DS_Store
+.DS_Store
