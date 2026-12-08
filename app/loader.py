@@ -16,7 +16,10 @@ from sqlalchemy import delete, insert, select, update
 from .db import (adp_clean, adp_raw, audit_exceptions, batch_log, corrections_log,
                  dept_master)
 from .rules import QUARANTINED, REMOVED, coerce_types, run_rules
+
 from .schema import DATE_COLS
+# Batches whose rows count as loaded (see the module docstring).
+GOOD_STATUSES = ("COMPLETED", "COMPLETED_WITH_EXCEPTIONS")
 
 
 def _now() -> datetime:
@@ -45,6 +48,19 @@ def _purge(engine, batch_id: str, original: Exception) -> None:
         raise RuntimeError(f"{original}; cleanup of partial rows also failed: {purge_exc}") from original
 
 
+def _already_loaded(conn, typed: pd.DataFrame) -> set:
+    """period_key strings ('employee_id|YYYY-MM-DD') already in ADP_Clean from completed
+    batches, limited to the pay period ends in this file so the query stays small."""
+    ends = typed["period_end"].dropna()
+    if ends.empty:
+        return set()
+    q = (select(adp_clean.c.employee_id, adp_clean.c.period_end).distinct()
+         .join(batch_log, batch_log.c.batch_id == adp_clean.c.batch_id)
+         .where(batch_log.c.status.in_(GOOD_STATUSES))
+         .where(adp_clean.c.period_end.between(ends.min().date(), ends.max().date())))
+    return {f"{emp}|{pd.Timestamp(end):%Y-%m-%d}" for emp, end in conn.execute(q)}
+
+
 def _insert_rows(conn, table, rows) -> None:
     conn.execute(insert(table), rows)
 
@@ -62,7 +78,8 @@ def process_batch(engine, file_name: str, raw: pd.DataFrame, bulk_loader=None, i
         typed = coerce_types(raw)
         with engine.connect() as conn:
             depts = [d for (d,) in conn.execute(select(dept_master.c.department))]
-        result = run_rules(typed, depts)
+            loaded = _already_loaded(conn, typed)
+        result = run_rules(typed, depts, loaded)
 
         removed = int((result.exceptions["action"] == REMOVED).sum())
         quarantined = int((result.exceptions["action"] == QUARANTINED).sum())

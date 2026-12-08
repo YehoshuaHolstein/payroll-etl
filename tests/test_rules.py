@@ -60,3 +60,18 @@ def test_department_check_is_case_insensitive():
     typed = coerce_types(pd.read_csv(SAMPLE, dtype=str))
     r = run_rules(typed, ["SALES", "finance", "Operations", "Marketing"])
     assert r.counts["UNKNOWN_DEPARTMENT"] == 0
+
+
+def test_already_loaded_pairs_are_quarantined():
+    typed = coerce_types(pd.read_csv(SAMPLE, dtype=str))
+    r = run_rules(typed, DEFAULT_DEPARTMENTS, {"E1002|2026-11-14", "E1003|2026-11-14"})
+    hit = r.exceptions[r.exceptions.rule_code == "ALREADY_LOADED"]
+    assert set(hit.employee_id) == {"E1002", "E1003"}
+    assert set(hit.action) == {"QUARANTINED"}
+    assert len(typed) == len(r.clean) + len(r.exceptions)
+
+
+def test_already_loaded_needs_same_pay_period():
+    typed = coerce_types(pd.read_csv(SAMPLE, dtype=str))
+    r = run_rules(typed, DEFAULT_DEPARTMENTS, {"E1002|2026-10-31"})   # earlier period
+    assert r.counts["ALREADY_LOADED"] == 0

@@ -10,7 +10,8 @@ Ported from the a-Shell/SQLite version (`v1-ashell/`): same rules, same order, s
 ## Rules (run in this order)
 | Rule | Action | What it does |
 |---|---|---|
-| DUPLICATE_ROW | removed | Same employee + period end already loaded; later copy dropped |
+| DUPLICATE_ROW | removed | Same employee + period end twice in one file; later copy dropped |
+| ALREADY_LOADED | quarantined | Same employee + period end already in `ADP_Clean` from an earlier completed batch (re-upload or adjustment run; payroll decides) |
 | MISSING_EMPLOYEE_ID | quarantined | Blank employee ID |
 | INVALID_VALUE | quarantined | Date or amount missing/unreadable (added in the pandas port) |
 | UNKNOWN_DEPARTMENT | quarantined | Department not in `Dept_Master` |
