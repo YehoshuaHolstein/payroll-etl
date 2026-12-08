@@ -1,4 +1,43 @@
-# Payroll ETL (Python + FastAPI + SQL Server)
+# Payroll ETL: Audit & Reconciliation Pipeline
+
+**In plain English:** this project takes a payroll export
+(ADP-style CSV) and checks every row before it reaches the
+database, the way an accountant reviews a payroll register
+before posting it.
+
+**What it does**
+- **Catches errors:** duplicate employees, missing IDs or
+  dates, unknown departments, pay dates before period end,
+  out-of-range hours, negative net pay.
+- **Corrects calculation mistakes:** recalculates gross pay,
+  Social Security (6.2%), Medicare (1.45%) and net pay, and
+  logs every correction, with before and after values, in an
+  audit trail.
+- **Quarantines what it can't fix** for review instead of
+  loading it silently.
+- **Proves completeness:** every batch must reconcile
+  (received = clean + removed + quarantined) or the entire
+  load is rolled back.
+- **Prevents double-posting:** rows already loaded in an
+  earlier batch are held for review.
+
+**Why it matters for finance**
+These are the controls behind a clean month-end close:
+completeness checks, an audit trail for every adjustment,
+exception review, and protection against duplicate postings.
+The same approach applies to inventory counts, cost
+reports and GL reconciliations.
+
+**Data:** all data is generated test data. No real employee
+information is used.
+
+**Built with:** Python (pandas, FastAPI), SQL Server 2022
+in Docker, SQLAlchemy. Loads 100,000 rows in about
+10 seconds with the optimized OPENJSON load method.
+
+---
+
+# Technical Details (Python + FastAPI + SQL Server)
 
 Upload an ADP-style CSV to an API. The service stores the file as received, runs the audit
 rules in pandas, writes surviving rows to `ADP_Clean`, logs removed/quarantined rows to
