@@ -5,14 +5,15 @@ import pandas as pd
 from fastapi import Depends, FastAPI, File, HTTPException, Query, UploadFile
 from pandas.errors import EmptyDataError, ParserError
 from pydantic import BaseModel
-from sqlalchemy import func, insert, select
+from sqlalchemy import delete, func, insert, select
 
 from . import config
 from .bulk import get_bulk_loader
 from .db import (adp_clean, audit_exceptions, batch_log, corrections_log, dept_master,
-                 get_engine)
+                 get_engine, gl_journal)
 from .jsonload import insert_json
 from .loader import process_batch
+from .recon import run_reconciliation
 from .schema import SOURCE_COLS
 
 app = FastAPI(title="Payroll ETL API", version="0.2.0")
@@ -34,10 +35,7 @@ def health():
 
 
 # ---------- batches ----------
-@app.post("/batches", status_code=201)
-def create_batch(file: UploadFile = File(...), engine=Depends(get_engine),
-                 bulk_loader=Depends(get_bulk_loader), inserter=Depends(get_inserter)):
-    """Upload an ADP-style CSV: it is loaded, run through the rules, and logged as one batch."""
+def _read_csv_upload(file: UploadFile) -> pd.DataFrame:
     content = file.file.read()
     if not content:
         raise HTTPException(400, "The uploaded file is empty")
@@ -45,8 +43,15 @@ def create_batch(file: UploadFile = File(...), engine=Depends(get_engine),
         df = pd.read_csv(io.BytesIO(content), dtype=str)
     except (ParserError, EmptyDataError, UnicodeDecodeError) as exc:
         raise HTTPException(400, f"Could not read the file as CSV: {exc}")
-
     df.columns = [str(c).strip().lower() for c in df.columns]
+    return df
+
+
+@app.post("/batches", status_code=201)
+def create_batch(file: UploadFile = File(...), engine=Depends(get_engine),
+                 bulk_loader=Depends(get_bulk_loader), inserter=Depends(get_inserter)):
+    """Upload an ADP-style CSV: it is loaded, run through the rules, and logged as one batch."""
+    df = _read_csv_upload(file)
     missing = [c for c in SOURCE_COLS if c not in df.columns]
     if missing:
         raise HTTPException(400, f"Missing required columns: {', '.join(missing)}")
@@ -114,3 +119,35 @@ def add_department(body: DepartmentIn, engine=Depends(get_engine)):
             raise HTTPException(409, "Department already exists")
         conn.execute(insert(dept_master).values(department=name))
     return {"department": name}
+
+
+# ---------- General ledger + reconciliation ----------
+@app.post("/gl", status_code=201)
+def upload_gl(file: UploadFile = File(...), engine=Depends(get_engine)):
+    """Upload GL control totals (columns: period_end, gl_gross_wages).
+    A period already in GL_Journal is replaced by the new total."""
+    df = _read_csv_upload(file)
+    missing = [c for c in ("period_end", "gl_gross_wages") if c not in df.columns]
+    if missing:
+        raise HTTPException(400, f"Missing required columns: {', '.join(missing)}")
+    ends = pd.to_datetime(df["period_end"], errors="coerce", format="mixed")
+    amounts = pd.to_numeric(df["gl_gross_wages"].astype(str).str.replace(r"[$,\s]", "", regex=True),
+                            errors="coerce")
+    bad = df.index[ends.isna() | amounts.isna()]
+    if len(bad):
+        raise HTTPException(400, f"Unreadable date or amount on data row(s): {', '.join(str(i + 1) for i in bad)}")
+    if ends.duplicated().any():
+        raise HTTPException(400, "The same period_end appears more than once")
+    rows = [{"period_end": e.date(), "gl_gross_wages": round(float(a), 2)} for e, a in zip(ends, amounts)]
+    with engine.begin() as conn:
+        conn.execute(delete(gl_journal).where(gl_journal.c.period_end.in_([r["period_end"] for r in rows])))
+        conn.execute(insert(gl_journal), rows)
+    return {"periods_loaded": len(rows)}
+
+
+@app.get("/reconciliation")
+def reconciliation(engine=Depends(get_engine)):
+    """Payroll gross vs GL gross for every pay period, with the status of each."""
+    out = run_reconciliation(engine)
+    out["period_end"] = out["period_end"].astype(str)
+    return out.astype(object).where(out.notna(), None).to_dict("records")
