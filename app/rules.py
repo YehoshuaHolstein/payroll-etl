@@ -65,17 +65,30 @@ class Rule:
     fix: Optional[Callable[[pd.DataFrame], pd.Series]] = None
 
 
-def build_rules(valid_departments) -> list:
+def period_key(d: pd.DataFrame) -> pd.Series:
+    """'employee_id|YYYY-MM-DD' for each row; NaN when either part is missing."""
+    return d.employee_id + "|" + d.period_end.dt.strftime("%Y-%m-%d")
+
+
+def build_rules(valid_departments, already_loaded=frozenset()) -> list:
+    """already_loaded: period_key strings for employee + pay period pairs that are
+    already in ADP_Clean from an earlier completed batch."""
     valid = {d.strip().lower() for d in valid_departments}  # case-insensitive, like SQL Server
+    loaded = set(already_loaded)
 
     return [
         # ----- REMOVE -----
         Rule("DUPLICATE_ROW", REMOVED,
-             "Same employee and pay period already loaded; later copy removed",
+             "Same employee and pay period appears earlier in this file; later copy removed",
              lambda d: d.duplicated(subset=["employee_id", "period_end"], keep="first")
              & d.employee_id.notna()),
 
         # ----- QUARANTINE -----
+        # Quarantined, not removed: a re-sent pay period may be an accidental re-upload
+        # or a deliberate re-run with adjustments, and payroll has to decide which.
+        Rule("ALREADY_LOADED", QUARANTINED,
+             "Employee and pay period already loaded by an earlier batch; review before reloading",
+             lambda d: period_key(d).isin(loaded)),
         Rule("MISSING_EMPLOYEE_ID", QUARANTINED,
              "Employee ID is blank; cannot tell whom this was paid to",
              lambda d: d.employee_id.isna()),
@@ -122,11 +135,11 @@ class RuleResult:
     counts: dict            # rule_code -> rows affected, in run order
 
 
-def run_rules(df: pd.DataFrame, valid_departments) -> RuleResult:
+def run_rules(df: pd.DataFrame, valid_departments, already_loaded=frozenset()) -> RuleResult:
     clean = df.copy()
     exc_parts, corr_parts, counts = [], [], {}
 
-    for rule in build_rules(valid_departments):
+    for rule in build_rules(valid_departments, already_loaded):
         mask = rule.test(clean).fillna(False).astype(bool)
         counts[rule.code] = int(mask.sum())
         if not mask.any():

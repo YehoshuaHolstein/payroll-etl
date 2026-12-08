@@ -60,3 +60,24 @@ def test_bad_uploads_rejected(client):
     r = client.post("/batches", files={"file": ("bad.csv", b"a,b\n1,2\n", "text/csv")})
     assert r.status_code == 400 and "Missing required columns" in r.json()["detail"]
     assert client.get("/batches/nope").status_code == 404
+
+
+def test_same_file_twice_loads_nothing_new(client):
+    first = upload(client).json()
+    second = upload(client).json()
+    assert second["rows_clean"] == 0
+    assert second["by_rule"]["ALREADY_LOADED"] == first["rows_clean"] == 8
+    assert second["status"] == "COMPLETED_WITH_EXCEPTIONS"
+    assert second["rows_received"] == second["rows_clean"] + second["rows_removed"] + second["rows_quarantined"]
+    # only the first batch's rows are in ADP_Clean
+    assert len(client.get(f"/batches/{second['batch_id']}/clean").json()) == 0
+
+
+def test_failed_batches_do_not_block_a_reload(client):
+    from sqlalchemy import update
+    from app.db import batch_log
+    bid = upload(client).json()["batch_id"]
+    engine = app.dependency_overrides[get_engine]()
+    with engine.begin() as conn:
+        conn.execute(update(batch_log).where(batch_log.c.batch_id == bid).values(status="FAILED"))
+    assert upload(client).json()["rows_clean"] == 8
