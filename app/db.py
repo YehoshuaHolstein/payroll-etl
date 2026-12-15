@@ -64,6 +64,13 @@ corrections_log = Table(
     Column("new_value", Numeric(12, 2)),
 )
 
+# General ledger control totals: what gross wages SHOULD be for each pay period.
+gl_journal = Table(
+    "GL_Journal", metadata,
+    Column("period_end", Date, primary_key=True),
+    Column("gl_gross_wages", Numeric(14, 2), nullable=False),
+)
+
 dept_master = Table("Dept_Master", metadata, Column("department", String(100), primary_key=True))
 
 batch_log = Table(

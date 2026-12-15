@@ -64,6 +64,40 @@ Ported from the a-Shell/SQLite version (`v1-ashell/`): same rules, same order, s
 
 Every batch must reconcile: rows received = clean + removed + quarantined, or the load rolls back.
 
+## Reconciliation to the general ledger
+After loading, payroll gross is checked against the GL control totals (`GL_Journal`) for each pay period.
+Only completed batches count, and corrections are already applied.
+
+| Column | Meaning |
+|---|---|
+| variance | GL gross minus payroll gross |
+| quarantined_gross | Gross on rows still held in quarantine for that period |
+| unexplained | variance minus quarantined_gross |
+
+| Status | Meaning |
+|---|---|
+| MATCHED | Payroll agrees with the GL (within $0.01) |
+| EXPLAINED | The whole difference is rows waiting in quarantine; clear them and it matches |
+| OUT_OF_BALANCE | A difference nobody can account for yet: investigate |
+| NO_GL / NO_PAYROLL | One side has a total for the period and the other doesn't |
+
+Quarantined rows that were later fixed and loaded, `ALREADY_LOADED` copies, and the same row quarantined by
+several uploads are not counted twice. On the generated data (`python -m scripts.generate_data`), every
+period comes out `EXPLAINED` with $0.00 unexplained:
+
+```
+period_end  gl_gross   payroll_gross  variance  quarantined_rows  quarantined_gross  unexplained  status
+2026-08-15  191268.46  180767.16      10501.30  3                 10501.30           0.0          EXPLAINED
+2026-09-12  192175.79  176090.03      16085.76  5                 16085.76           0.0          EXPLAINED
+...
+```
+
+```bash
+python scripts/upload_csv.py sample_data/adp_export.csv
+curl -F file=@sample_data/gl_journal.csv http://127.0.0.1:8000/gl
+curl http://127.0.0.1:8000/reconciliation
+```
+
 ## Setup (Mac, Docker SQL Server already running)
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
@@ -73,7 +107,7 @@ cp .env.example .env        # then edit the password
 Create an empty database in SSMS: `CREATE DATABASE Payroll_API;`
 
 ```bash
-python -m app.init_db                       # creates tables, seeds Dept_Master
+python -m app.init_db                       # creates tables (incl. GL_Journal), seeds Dept_Master
 uvicorn app.main:app --reload               # API docs at http://127.0.0.1:8000/docs
 python scripts/upload_csv.py sample_data/sample_export.csv
 pytest                                      # runs on SQLite, no SQL Server needed
@@ -88,6 +122,8 @@ pytest                                      # runs on SQLite, no SQL Server need
 | GET | /batches/{id}/corrections | Before/after for corrected fields |
 | GET | /batches/{id}/clean | Rows that passed |
 | GET, POST | /departments | View or add `Dept_Master` entries |
+| POST | /gl | Upload GL control totals (`period_end, gl_gross_wages`); a period already loaded is replaced |
+| GET | /reconciliation | Payroll gross vs GL gross per pay period |
 
 Edit the starting department list in `app/schema.py` (`DEFAULT_DEPARTMENTS`).
 
