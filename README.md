@@ -20,11 +20,16 @@ before posting it.
   load is rolled back.
 - **Prevents double-posting:** rows already loaded in an
   earlier batch are held for review.
+- **Reconciles to the general ledger:** for each pay period,
+  payroll gross is compared with the GL control total, and
+  every dollar of difference is traced to rows waiting in
+  quarantine, or flagged as out of balance.
 
 **Why it matters for finance**
 These are the controls behind a clean month-end close:
 completeness checks, an audit trail for every adjustment,
-exception review, and protection against duplicate postings.
+exception review, protection against duplicate postings,
+and a payroll-to-GL reconciliation.
 The same approach applies to inventory counts, cost
 reports and GL reconciliations.
 
@@ -34,6 +39,85 @@ information is used.
 **Built with:** Python (pandas, FastAPI), SQL Server 2022
 in Docker, SQLAlchemy. Loads 100,000 rows in about
 10 seconds with the optimized OPENJSON load method.
+
+## Results on SQL Server 2022
+
+Run against SQL Server in Docker with the generated test file
+(360 payroll rows over 6 pay periods, with known errors deliberately injected).
+
+**Every injected error was caught, and nothing else was:**
+
+| Rule | Caught | Injected | Action |
+|---|---|---|---|
+| Duplicate row | 6 | 6 | removed |
+| Missing employee ID | 4 | 4 | quarantined |
+| Unknown department | 3 | 3 | quarantined |
+| Pay date before period end | 4 | 4 | quarantined |
+| Hours out of range | 3 | 3 | quarantined |
+| Negative net pay | 3 | 3 | quarantined |
+| Gross pay mismatch | 6 | 6 | corrected |
+| Social Security mismatch | 3 | 3 | corrected |
+| Medicare mismatch | 2 | 2 | corrected |
+| Net pay mismatch | 5 | 5 | corrected |
+
+Batch control total: 366 received = 343 clean + 6 removed + 17 quarantined.
+
+**Payroll reconciles to the general ledger, to the cent:**
+
+| Pay period | GL gross | Payroll gross | Variance | Held in quarantine | Unexplained | Status |
+|---|---:|---:|---:|---:|---:|---|
+| 2026-08-15 | 191,268.46 | 180,767.16 | 10,501.30 | 10,501.30 (3 rows) | 0.00 | EXPLAINED |
+| 2026-08-29 | 191,381.27 | 184,634.87 | 6,746.40 | 6,746.40 (3 rows) | 0.00 | EXPLAINED |
+| 2026-09-12 | 192,175.79 | 176,090.03 | 16,085.76 | 16,085.76 (5 rows) | 0.00 | EXPLAINED |
+| 2026-09-26 | 192,809.54 | 189,596.64 | 3,212.90 | 3,212.90 (1 row) | 0.00 | EXPLAINED |
+| 2026-10-10 | 189,386.17 | 186,714.77 | 2,671.40 | 2,671.40 (1 row) | 0.00 | EXPLAINED |
+| 2026-10-24 | 195,065.01 | 180,569.81 | 14,495.20 | 14,495.20 (4 rows) | 0.00 | EXPLAINED |
+
+Every difference between payroll and the GL is a row waiting for review. Clear the
+quarantine and each period matches.
+
+**The reconciliation caught a real problem.** On the first run, payroll was exactly
+twice the GL in every period: the test file had been loaded twice during earlier
+development, before the double-posting guard existed. The guard now stops that, and
+the reconciliation would catch it if anything else let it through.
+
+**Load speed (100,000 rows):** 71.7 s with standard inserts, 10.4 s with the
+set-based OPENJSON method, about 7x faster. Same rules, same results.
+
+**Tests:** 38 automated tests (pytest), including end-to-end runs on the generated data.
+
+## How it works
+
+```mermaid
+flowchart LR
+    A[ADP export CSV] -->|POST /batches| B[FastAPI service]
+    B --> C[(ADP_Raw_Export<br/>as received)]
+    B --> D{Audit rules<br/>pandas}
+    D -->|passed or corrected| E[(ADP_Clean)]
+    D -->|removed or quarantined| F[(ADP_Audit_Exceptions)]
+    D -->|before and after values| G[(ADP_Corrections_Log)]
+    B --> H[(Import_Batch_Log)]
+    I[GL journal CSV] -->|POST /gl| J[(GL_Journal)]
+    E --> K[Reconciliation]
+    F --> K
+    J --> K
+    K -->|GET /reconciliation| L[MATCHED / EXPLAINED /<br/>OUT_OF_BALANCE]
+```
+
+The database only stores data. All business logic is in Python (`app/rules.py`,
+`app/recon.py`) as plain functions that are unit tested without a database.
+
+## What I'd add for production
+- **Scheduled ingestion** from an SFTP drop or Azure Data Factory instead of a manual upload
+- **Schema migrations** with Alembic, so table changes are versioned and repeatable
+- **Authentication** on the API, and role-based access to payroll data
+- **A database-level unique key** on employee + pay period as a second line of defense
+- **Continuous integration** running the tests on every pull request
+
+## About
+Built by Yehoshua Holstein: SQL Server and SSIS developer (10+ years) with GL and
+financial-systems support experience in banking, moving into technical payroll and
+finance data roles. [LinkedIn](https://www.linkedin.com/in/yehoshuaholstein)
 
 ---
 
